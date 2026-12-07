@@ -105,6 +105,9 @@ def build_registry() -> dict[str, Condition]:
                     rag="graph", findings_source="seg",
                     render=RenderConfig(layout="slices")))
 
+    add(Condition("rag_graph_seg_multiimage", rag="graph", findings_source="seg",
+              render=RenderConfig(layout="slices")))
+
     return R
 
 
@@ -349,6 +352,8 @@ def main(argv=None):
             p.add_argument("--thresholds", default="fixed", choices=["fixed", "fit"],
                            help="seg-finding thresholds of the KG conditions: a-priori values (fixed) or Youden cut-offs "
                                 "fitted on the training cases of this fold only (fit; brain only)")
+            p.add_argument("--kg", default=None,
+               help="knowledge-graph JSON (default: medvlm_bench/data/kg_seed.json)")
             p.add_argument("--conditions", nargs="+", required=True, help="names or fnmatch patterns")
             p.add_argument("--seed", type=int, default=None, help="run a single seed of stochastic conditions")
     a = ap.parse_args(argv)
@@ -383,7 +388,7 @@ def main(argv=None):
         from .embed import MedSigLIPEmbedder
         emb = MedSigLIPEmbedder(tdef.base_render() if task != "brain" else RenderConfig(), cache_dir=cache / "renders")
     ctx = Context(df, scorer, out, emb, task=tdef.prompt, seed=a.split_seed, cache_dir=cache, task_name=task,
-                  thresholds=getattr(a, "thresholds", "fixed"))
+                  thresholds=getattr(a, "thresholds", "fixed"), kg_path=getattr(a, "kg", None),)
     if a.cmd == "refs":
         run_references(ctx, a.split, a.limit)
         return
