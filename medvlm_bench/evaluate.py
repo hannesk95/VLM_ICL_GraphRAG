@@ -1,8 +1,10 @@
 """Aggregate prediction files into a results table with CIs and paired comparisons.
 
 Threshold policy: AUROC/AUPRC/Brier/ECE are threshold-free (or use raw probabilities). For
-sensitivity/specificity/balanced accuracy we report both the default 0.5 threshold and a threshold
-selected on the VALIDATION split (Youden/balanced accuracy) - never tuned on test.
+sensitivity/specificity/balanced accuracy, F1 (positive class = grade 4) and the Matthews correlation
+coefficient (MCC) we report both the default 0.5 threshold and a threshold selected on the VALIDATION split
+(maximising balanced accuracy) - never tuned on test. F1 and MCC come with patient-level bootstrap 95% CIs
+at the validation threshold. MCC is 0 when a condition predicts a single class for every patient.
 Stochastic conditions (several seeds): metrics are computed per seed (mean, sd reported) and the
 bootstrap CI is computed on the seed-averaged probability.
 """
@@ -13,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import f1_score, matthews_corrcoef
 
 from .metrics import bootstrap_ci, mcnemar_exact, paired_bootstrap_delta, point_metrics, youden_threshold
 
@@ -25,6 +28,28 @@ def _load(pred_dir: Path, split: str) -> pd.DataFrame:
 def _pooled(df: pd.DataFrame, cond: str) -> pd.DataFrame:
     d = df[df.condition == cond]
     return d.groupby("pid").agg(y=("y", "first"), p=("p_pos", "mean")).reset_index().sort_values("pid")
+
+
+def _cls(y, pred) -> tuple[float, float]:
+    """F1 (positive class = grade 4) and Matthews correlation coefficient of hard predictions."""
+    y, pred = np.asarray(y).astype(int), np.asarray(pred).astype(int)
+    return float(f1_score(y, pred, zero_division=0)), float(matthews_corrcoef(y, pred))
+
+
+def _boot_cls(y, p, thr, n_boot: int = 1000, seed: int = 0) -> dict:
+    """Patient-level percentile 95% CIs of F1 and MCC; `thr` is a scalar or one threshold per patient."""
+    rng = np.random.default_rng(seed)
+    y, p = np.asarray(y).astype(int), np.asarray(p, dtype=float)
+    thr = np.broadcast_to(np.asarray(thr, dtype=float), y.shape)
+    f, m = [], []
+    for _ in range(n_boot):
+        i = rng.integers(0, len(y), len(y))
+        if y[i].min() == y[i].max():
+            continue
+        a, b = _cls(y[i], p[i] >= thr[i])
+        f.append(a); m.append(b)
+    q = lambda v: (float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))) if v else (np.nan, np.nan)  # noqa: E731
+    return {"f1": q(f), "mcc": q(m)}
 
 
 def evaluate(out_dir: str | Path, ref: str = "zs_v0", n_boot: int = 1000):
@@ -46,6 +71,9 @@ def evaluate(out_dir: str | Path, ref: str = "zs_v0", n_boot: int = 1000):
         per_seed = [point_metrics(g.y.values, g.p_pos.values, 0.5)["auroc"] for _, g in seeds.groupby("seed")]
         pm, pv = point_metrics(t.y.values, t.p.values, 0.5), point_metrics(t.y.values, t.p.values, thr)
         ci = bootstrap_ci(t.y.values, t.p.values, 0.5, n_boot)
+        f1_05, mcc_05 = _cls(t.y.values, t.p.values >= 0.5)
+        f1_v, mcc_v = _cls(t.y.values, t.p.values >= thr)
+        cc = _boot_cls(t.y.values, t.p.values, thr, n_boot)
         sd = seeds[seeds.condition == cond]
         rows.append(dict(
             condition=cond, n=len(t), n_pos=int(t.y.sum()), n_seeds=seeds.seed.nunique(),
@@ -53,7 +81,10 @@ def evaluate(out_dir: str | Path, ref: str = "zs_v0", n_boot: int = 1000):
             auroc_seed_sd=float(np.std(per_seed)) if len(per_seed) > 1 else np.nan,
             auprc=pm["auprc"], brier=pm["brier"], ece=pm["ece"],
             bal_acc_at_0p5=pm["bal_acc"], thr_val=thr, bal_acc_at_valthr=pv["bal_acc"],
-            sens_at_valthr=pv["sens"], spec_at_valthr=pv["spec"], f1_at_valthr=pv["f1"],
+            sens_at_valthr=pv["sens"], spec_at_valthr=pv["spec"],
+            f1_at_0p5=f1_05, mcc_at_0p5=mcc_05,
+            f1_at_valthr=f1_v, f1_lo=cc["f1"][0], f1_hi=cc["f1"][1],
+            mcc_at_valthr=mcc_v, mcc_lo=cc["mcc"][0], mcc_hi=cc["mcc"][1],
             order_sensitivity=float(np.nanmean(np.abs(sd.p_pos_o0 - sd.p_pos_o1))) if sd.p_pos_o1.notna().any() else np.nan,
             option_mass=float(sd.option_mass.mean()), mean_images=float(sd.n_images.mean()),
         ))
@@ -135,6 +166,9 @@ def evaluate_cv(cv_dir: str | Path, ref: str = "zs_v0", n_boot: int = 1000):
         pm = point_metrics(t.y.values, t.p.values, 0.5)
         ci = bootstrap_ci(t.y.values, t.p.values, 0.5, n_boot)
         sens, spec, bal = _thr_metrics(t.y.values, t.p.values, thr)
+        f1_05, mcc_05 = _cls(t.y.values, t.p.values >= 0.5)
+        f1_f, mcc_f = _cls(t.y.values, t.p.values >= thr)           # each patient with its own fold's threshold
+        cc = _boot_cls(t.y.values, t.p.values, thr, n_boot)
         sd = test[test.condition == cond]
         rows.append(dict(
             condition=cond, n=len(t), n_pos=int(t.y.sum()), n_folds=len(fold_auc),
@@ -142,6 +176,9 @@ def evaluate_cv(cv_dir: str | Path, ref: str = "zs_v0", n_boot: int = 1000):
             auroc_fold_mean=float(np.mean(fold_auc)), auroc_fold_sd=float(np.std(fold_auc, ddof=1)) if len(fold_auc) > 1 else np.nan,
             auprc=pm["auprc"], brier=pm["brier"], ece=pm["ece"], bal_acc_at_0p5=pm["bal_acc"],
             sens_at_foldthr=sens, spec_at_foldthr=spec, bal_acc_at_foldthr=bal,
+            f1_at_0p5=f1_05, mcc_at_0p5=mcc_05,
+            f1_at_foldthr=f1_f, f1_lo=cc["f1"][0], f1_hi=cc["f1"][1],
+            mcc_at_foldthr=mcc_f, mcc_lo=cc["mcc"][0], mcc_hi=cc["mcc"][1],
             order_sensitivity=float(np.nanmean(np.abs(sd.p_pos_o0 - sd.p_pos_o1))) if sd.p_pos_o1.notna().any() else np.nan,
             option_mass=float(sd.option_mass.mean()), mean_images=float(sd.n_images.mean()),
         ))
@@ -177,10 +214,10 @@ def main(argv=None):
     if a.cv:
         res, _ = evaluate_cv(a.out, a.ref, a.n_boot)
         print(res[["condition", "n", "auroc_pooled", "auroc_lo", "auroc_hi", "auroc_fold_mean", "auroc_fold_sd",
-                   "bal_acc_at_foldthr", "brier", "option_mass"]].round(3).to_string(index=False))
+                   "bal_acc_at_foldthr", "f1_at_foldthr", "mcc_at_foldthr", "brier", "option_mass"]].round(3).to_string(index=False))
         return
     res, paired = evaluate(a.out, a.ref, a.n_boot)
-    print(res[["condition", "n", "auroc", "auroc_lo", "auroc_hi", "bal_acc_at_valthr", "brier", "ece", "option_mass"]].round(3).to_string(index=False))
+    print(res[["condition", "n", "auroc", "auroc_lo", "auroc_hi", "bal_acc_at_valthr", "f1_at_valthr", "mcc_at_valthr", "brier", "ece", "option_mass"]].round(3).to_string(index=False))
 
 
 if __name__ == "__main__":
