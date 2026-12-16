@@ -105,8 +105,13 @@ def build_registry() -> dict[str, Condition]:
                     rag="graph", findings_source="seg",
                     render=RenderConfig(layout="slices")))
 
-    add(Condition("rag_graph_seg_multiimage", rag="graph", findings_source="seg",
-              render=RenderConfig(layout="slices")))
+    add(Condition("rag_graph_seg_multiimage", rag="graph", findings_source="seg", render=RenderConfig(layout="slices")))
+    add(Condition("rag_random_graph_seg_multiimage", rag="random_graph", findings_source="seg", render=RenderConfig(layout="slices")))
+    add(Condition("rag_full_seg_multiimage", rag="full", findings_source="seg", render=RenderConfig(layout="slices")))
+    add(Condition("rag_graph_vlm_multiimage", rag="graph", findings_source="vlm", render=RenderConfig(layout="slices")))
+    
+    add(Condition("rag_vector_seg_multiimage", rag="vector", findings_source="seg", render=RenderConfig(layout="slices")))
+    
 
     return R
 
@@ -347,7 +352,7 @@ def main(argv=None):
             p.add_argument("--limit", type=int, default=None)
             p.add_argument("--backend", default="medgemma", choices=["medgemma", "mock"])
             p.add_argument("--model-id", default="google/medgemma-1.5-4b-it")
-            p.add_argument("--embedder", default="medsiglip", choices=["handcrafted", "medsiglip"])
+            p.add_argument("--embedder", default="medsiglip", choices=["handcrafted", "medsiglip", "dinov3"])
         if name == "run":
             p.add_argument("--thresholds", default="fixed", choices=["fixed", "fit"],
                            help="seg-finding thresholds of the KG conditions: a-priori values (fixed) or Youden cut-offs "
@@ -387,6 +392,10 @@ def main(argv=None):
     if a.embedder == "medsiglip":
         from .embed import MedSigLIPEmbedder
         emb = MedSigLIPEmbedder(tdef.base_render() if task != "brain" else RenderConfig(), cache_dir=cache / "renders")
+    elif a.embedder == "dinov3":
+        from .embed import DINOv3Embedder
+        emb = DINOv3Embedder(tdef.base_render() if task != "brain" else RenderConfig(), cache_dir=cache / "renders")
+    
     ctx = Context(df, scorer, out, emb, task=tdef.prompt, seed=a.split_seed, cache_dir=cache, task_name=task,
                   thresholds=getattr(a, "thresholds", "fixed"), kg_path=getattr(a, "kg", None),)
     if a.cmd == "refs":
