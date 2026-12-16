@@ -326,6 +326,13 @@ def _make_scorer(args):
     from .model import MedGemmaScorer
     return MedGemmaScorer(args.model_id)
 
+def _set_n_images(cond: Condition, n: int) -> Condition:
+    """Set the number of images per case of a multi-image condition: n = sequences x slices per sequence."""
+    n_seq = len(cond.render.seqs)
+    if n < n_seq or n % n_seq:
+        raise SystemExit(f"--n-images {n}: must be a multiple of the {n_seq} sequence(s) "
+                         f"({', '.join(cond.render.seqs)}) of {cond.name}")
+    return replace(cond, name=f"{cond.name}_n{n}", render=replace(cond.render, n_slices=n // n_seq))
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="medvlm_bench.run")
@@ -357,6 +364,12 @@ def main(argv=None):
             p.add_argument("--thresholds", default="fixed", choices=["fixed", "fit"],
                            help="seg-finding thresholds of the KG conditions: a-priori values (fixed) or Youden cut-offs "
                                 "fitted on the training cases of this fold only (fit; brain only)")
+            p.add_argument("--n-images", type=int, default=None,
+                           help="images per case in the *_multiimage conditions (default: 12 for brain = 4 sequences "
+                                "x 3 slices, 9 for the other tasks). Brain: must be a multiple of the 4 sequences.")
+            p.add_argument("--seqs", default=None,
+                           help="brain only: comma-separated sequences to show the model, e.g. T1c or T1c,FLAIR "
+                                "(default: T1c,FLAIR,T2,T1). The first one defines the crop.")
             p.add_argument("--kg", default=None,
                help="knowledge-graph JSON (default: medvlm_bench/data/kg_seed.json)")
             p.add_argument("--conditions", nargs="+", required=True, help="names or fnmatch patterns")
@@ -409,6 +422,13 @@ def main(argv=None):
     conds = [adapt_condition(c, task) for c in conds if condition_supported(c, task)]
     if not conds:
         raise SystemExit(f"No selected condition is available for task '{task}'.")
+    if a.seqs and task == "brain":
+        seqs = tuple(a.seqs.split(","))
+        conds = [replace(c, name=f"{c.name}_{'-'.join(seqs)}", render=replace(c.render, seqs=seqs))
+                 if c.render.seqs != ("T1c",) else c   # zs_single / zs_t1c_only already fix their sequences
+                 for c in conds]    
+    if a.n_images:  # only the multi-image conditions (layout "slices"); montage conditions are unchanged
+        conds = [_set_n_images(c, a.n_images) if c.render.layout == "slices" else c for c in conds]
     if ctx.thresholds_mode == "fit":  # only conditions whose evidence uses the seg findings depend on the thresholds
         conds = [replace(c, name=c.name + "_thrfit") if c.rag != "none" and c.findings_source in ("seg", "both") else c
                  for c in conds]  # separate prediction files: fixed and fitted runs can share one --out
