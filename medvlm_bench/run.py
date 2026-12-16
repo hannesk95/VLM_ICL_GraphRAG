@@ -314,7 +314,7 @@ def run_references(ctx: Context, split: str, limit: int | None = None):
 
 # ------------------------------------------------------------------------------- CLI
 def _make_df(args, task: str = "brain") -> pd.DataFrame:
-    req = tuple(args.require.split(",")) if args.require else ("T1c", "FLAIR", "T2")
+    req = tuple(args.require.split(",")) if args.require else ("T1c", "FLAIR", "T2", "T1")
     return index_dataset(args.root, required_seqs=req, require_seg=not args.no_seg_required, seed=args.split_seed,
                          n_folds=args.n_folds, fold=args.fold, val_fraction=args.val_fraction, task=task)
 

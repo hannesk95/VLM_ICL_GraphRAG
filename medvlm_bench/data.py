@@ -167,7 +167,7 @@ def _with_splits(meta, seed, fractions, n_folds, fold, val_fraction):
 
 def index_dataset(
     root: str | Path,
-    required_seqs=("T1c", "FLAIR", "T2"),
+    required_seqs=("T1c", "FLAIR", "T2", "T1"),
     require_seg: bool = True,
     seed: int = 0,
     fractions=(0.6, 0.1, 0.3),

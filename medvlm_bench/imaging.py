@@ -50,7 +50,7 @@ def _norm_limits(path: str):
 # --------------------------------------------------------------------------- rendering
 @dataclass(frozen=True)
 class RenderConfig:
-    seqs: tuple = ("T1c", "FLAIR", "T2")
+    seqs: tuple = ("T1c", "FLAIR", "T2", "T1")
     n_slices: int = 3
     slice_mode: str = "tumor"  # "tumor": slices at cumulative-area quantiles of the tumour (needs seg)
     #                            "uniform": evenly across the brain (no segmentation needed)
