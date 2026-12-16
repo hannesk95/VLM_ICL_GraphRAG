@@ -82,3 +82,29 @@ class MedSigLIPEmbedder:
                 e = e.float().mean(0).cpu().numpy()
                 out.append(e)
         return _l2(np.stack(out))
+
+class DINOv3Embedder:
+    """Mean-pooled DINOv3 CLS embedding over the case's rendered images (L2-normalised)."""
+    name = "dinov3"
+
+    def __init__(self, render_cfg, model_id="facebook/dinov3-vitb16-pretrain-lvd1689m", cache_dir=None, device=None):
+        import torch
+        from transformers import AutoImageProcessor, AutoModel
+        self.torch, self.cfg, self.cache_dir = torch, render_cfg, cache_dir
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.processor = AutoImageProcessor.from_pretrained(model_id)
+        self.model = AutoModel.from_pretrained(model_id).to(self.device).eval()
+
+    def fit(self, train_cases):
+        return self
+
+    def embed(self, cases):
+        out = []
+        with self.torch.inference_mode():
+            for c in cases:
+                imgs = render_case(c, self.cfg, self.cache_dir)
+                px = self.processor(images=imgs, return_tensors="pt")["pixel_values"].to(self.device)
+                o = self.model(pixel_values=px)
+                e = o.pooler_output if getattr(o, "pooler_output", None) is not None else o.last_hidden_state[:, 0]
+                out.append(e.float().mean(0).cpu().numpy())
+        return _l2(np.stack(out))
