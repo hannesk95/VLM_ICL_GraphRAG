@@ -30,7 +30,11 @@ GLIOMA_GRADE = TaskSpec(
 PROMPT_VARIANTS = (0, 1, 2)
 
 
-def system_prompt(task: TaskSpec, layout_text: str, variant: int = 0) -> str:
+def system_prompt(task: TaskSpec, layout_text: str, variant: int = 0, text_only: bool = False) -> str:
+    if text_only:
+        return (f"You are an expert {task.expert}. The case is {task.subject}; the images are not shown. "
+                f"You are given imaging findings extracted from the scans and related background knowledge. "
+                f"Predict {task.target} from this information. Reply with a single letter.")
     if variant == 0:
         return (f"You are an expert {task.expert}. You are shown {task.subject}. {layout_text} "
                 f"Predict {task.target} from the imaging. Reply with a single letter.")
@@ -62,8 +66,8 @@ def _img_parts(images):
     return [{"type": "image", "image": im} for im in images]
 
 
-def build_messages(task: TaskSpec, layout_text: str, query_images, shots=(), evidence: str | None = None,
-                   query_findings_text: str = "", variant: int = 0, swap: bool = False, single_turn: bool = False):
+def build_messages(task, layout_text, query_images, shots=(), evidence=None, query_findings_text="",
+                   variant=0, swap=False, single_turn=False, text_only=False):
     """shots: iterable of (images, label_y_used, findings_text). Returns the chat message list.
 
     single_turn=False: every example is its own user/assistant turn pair (multi-turn ICL).
@@ -71,7 +75,7 @@ def build_messages(task: TaskSpec, layout_text: str, query_images, shots=(), evi
                        notes the model was not evaluated/optimised for multi-turn use, so both are benchmarked).
     """
     q = question_text(task, variant, swap)
-    msgs = [{"role": "system", "content": [{"type": "text", "text": system_prompt(task, layout_text, variant)}]}]
+    msgs = [{"role": "system", "content": [{"type": "text", "text": system_prompt(task, layout_text, variant, text_only)}]}]
     if single_turn and shots:
         parts = []
         for i, (imgs, y, ftxt) in enumerate(shots, 1):

@@ -25,7 +25,7 @@ STRATEGIES = ("random", "balanced", "knn", "knn_balanced", "mmr", "graph", "grap
 
 class ExemplarSelector:
     def __init__(self, pool_cases, pool_emb: np.ndarray, strategy: str = "random", seed: int = 0,
-                 order: str = "similar_last", casegraph: CaseGraph | None = None):
+                 order: str = "similar_last", casegraph: CaseGraph | None = None, per_class: bool = False):
         assert strategy in STRATEGIES, strategy
         self.pool, self.E = list(pool_cases), np.asarray(pool_emb)
         self.y = np.array([c.y for c in self.pool])
@@ -33,17 +33,19 @@ class ExemplarSelector:
         self.graph = casegraph
         if strategy.startswith("graph") and casegraph is None:
             raise ValueError("graph strategies need a CaseGraph")
+        self.per_class = per_class
 
     def _rng(self, pid: str):
         return np.random.default_rng([self.seed, pid_key(pid)])
 
     def _balanced(self, ranking: np.ndarray, k: int) -> list[int]:
-        want = {1: (k + 1) // 2, 0: k // 2}
+        want = {1: k, 0: k} if self.per_class else {1: (k + 1) // 2, 0: k // 2}
+        n = sum(want.values())
         out = []
         for i in ranking:
             if want[int(self.y[i])] > 0:
                 out.append(int(i)); want[int(self.y[i])] -= 1
-            if len(out) == k:
+            if len(out) == n:
                 break
         return out
 

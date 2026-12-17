@@ -58,6 +58,8 @@ class Condition:
     single_turn: bool = False  # ICL: all examples inside one user message instead of multi-turn chat
     counterbalance: bool = True  # average over both A/B option orders
     seeds: tuple = (0,)
+    per_class: bool = False
+    images: bool = True  # False: text-only prompt (findings / evidence, no images shown to the VLM)
 
 
 def build_registry() -> dict[str, Condition]:
@@ -111,7 +113,24 @@ def build_registry() -> dict[str, Condition]:
     add(Condition("rag_graph_vlm_multiimage", rag="graph", findings_source="vlm", render=RenderConfig(layout="slices")))
     
     add(Condition("rag_vector_seg_multiimage", rag="vector", findings_source="seg", render=RenderConfig(layout="slices")))
-    
+
+    for k in (3, 5, 10):
+        add(Condition(f"icl_balanced_k{k}_multiimage_orderrandom", k=k, selector="balanced", order="random",
+                      seeds=(0, 1, 2), render=RenderConfig(layout="slices")))
+
+    for k in (3, 5, 10):
+        for sel in ("balanced", "knn_balanced"):
+            add(Condition(f"icl_{sel}_pc{k}_multiimage", k=k, selector=sel, per_class=True,
+                          seeds=(0, 1, 2) if sel == "balanced" else (0,), render=RenderConfig(layout="slices")))
+
+    add(Condition("rag_graph_seg_textonly", rag="graph", findings_source="seg", images=False))
+    add(Condition("rag_graph_vlm_textonly", rag="graph", findings_source="vlm", images=False,
+                  render=RenderConfig(layout="slices")))
+
+    for k in (3, 5, 10):
+        for src in ("seg", "vlm"):
+            add(Condition(f"combo_graph_{src}_icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced",
+                            per_class=True, rag="graph", findings_source=src, render=RenderConfig(layout="slices")))
 
     return R
 
@@ -227,8 +246,8 @@ class Context:
 # ------------------------------------------------------------------------------- inference
 def predict_case(cond: Condition, case: Case, seed: int, ctx: Context, selector: ExemplarSelector | None, prompt_dir: Path) -> dict:
     cfg = cond.render
-    q_imgs = ctx.images(case, cfg)
-    layout = cfg.describe()
+    q_imgs = ctx.images(case, cfg) if cond.images else []
+    layout = cfg.describe() if cond.images else ""
     shots, shot_cases, shot_ys = [], [], []
     if cond.k > 0:
         q_emb = ctx.emb(case)
@@ -244,7 +263,8 @@ def predict_case(cond: Condition, case: Case, seed: int, ctx: Context, selector:
 
     ps, mass, nimg = [], [], 0
     for swap in ((False, True) if cond.counterbalance else (False,)):
-        msgs = build_messages(ctx.task, layout, q_imgs, shots, evidence, q_ftxt, cond.variant, swap, cond.single_turn)
+        msgs = build_messages(ctx.task, layout, q_imgs, shots, evidence, q_ftxt, cond.variant, swap,
+                              cond.single_turn, text_only=not cond.images)
         messages_to_pdf(msgs, os.path.join(prompt_dir, f"{cond.name}_prompt_{case.pid}.pdf"), title=f"{cond.name} | {case.pid} (true label y={case.y})")
         lp = ctx.scorer.option_logprobs(msgs, ("A", "B"))
         e = np.exp(lp - lp.max())
@@ -276,7 +296,7 @@ def run_condition(cond: Condition, split: str, ctx: Context, limit: int | None =
         done = set(pd.read_csv(f).pid) if f.exists() else set()
         selector = None
         if cond.k > 0:
-            selector = ExemplarSelector(ctx.train, ctx.train_emb, cond.selector, seed, cond.order, ctx.graph)
+            selector = ExemplarSelector(ctx.train, ctx.train_emb, cond.selector, seed, cond.order, ctx.graph, per_class=cond.per_class)
         todo = [c for c in queries if c.pid not in done]
         for c in tqdm(todo, desc=f"{name} s{seed} [{split}]"):
             row = dict(condition=name, seed=seed, split=split, pid=c.pid, y=c.y)
@@ -427,7 +447,13 @@ def main(argv=None):
     
     scorer = _make_scorer(a) if a.cmd == "run" else None          # refs needs no MedGemma
     base = tdef.base_render() if task != "brain" else RenderConfig()
-    render = _multiimage_render(task, tdef, a) if a.cmd == "refs" else base
+    mi = _multiimage_render(task, tdef, a)                          # tiles the VLM sees, incl. --seqs / --n-images
+    if a.cmd == "refs":
+        render = mi
+    else:  # run: retrieval on the averaged tile embeddings if every selected ICL condition is multi-image
+        icl = [c for c in select_conditions(a.conditions, reg) if c.k > 0]
+        render = mi if icl and all(c.render.layout == "slices" for c in icl) else base
+    print(f"retrieval embedding: {'mean over ' + str(len(render.seqs) * render.n_slices) + ' tiles' if render is mi else 'montage'}")
     emb = None
     if a.embedder == "medsiglip":
         from .embed import MedSigLIPEmbedder
@@ -435,7 +461,7 @@ def main(argv=None):
     elif a.embedder == "dinov3":
         from .embed import DINOv3Embedder
         emb = DINOv3Embedder(render, cache_dir=cache / "renders")
-    if emb is not None and a.cmd == "refs":                        # e.g. ref_knn5@dinov3_mi12
+    if emb is not None and render is mi:                           # e.g. icl_knn_k5_multiimage_n3@medsiglip_mi3
         emb.name = f"{emb.name}_mi{len(render.seqs) * render.n_slices}"
     
     ctx = Context(df, scorer, out, emb, task=tdef.prompt, seed=a.split_seed, cache_dir=cache, task_name=task,
@@ -454,9 +480,9 @@ def main(argv=None):
     if a.seqs and task == "brain":
         seqs = tuple(a.seqs.split(","))
         conds = [replace(c, name=f"{c.name}_{'-'.join(seqs)}", render=replace(c.render, seqs=seqs))
-                 if c.render.seqs != ("T1c",) else c   # zs_single / zs_t1c_only already fix their sequences
-                 for c in conds]    
-    if a.n_images:  # only the multi-image conditions (layout "slices"); montage conditions are unchanged
+                 if c.render.seqs != ("T1c",) and (c.images or c.findings_source != "seg") else c
+                 for c in conds]
+    if a.n_images:
         conds = [_set_n_images(c, a.n_images) if c.render.layout == "slices" else c for c in conds]
     if ctx.thresholds_mode == "fit":  # only conditions whose evidence uses the seg findings depend on the thresholds
         conds = [replace(c, name=c.name + "_thrfit") if c.rag != "none" and c.findings_source in ("seg", "both") else c
