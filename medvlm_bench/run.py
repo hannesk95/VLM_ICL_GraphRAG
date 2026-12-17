@@ -297,8 +297,9 @@ def run_references(ctx: Context, split: str, limit: int | None = None):
     lr = LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000).fit(ctx.train_emb, ytr)
     preds["ref_logreg"] = lr.predict_proba(Eq)[:, 1]
     if len(set(ytr)) == 2:
-        kn = KNeighborsClassifier(n_neighbors=min(5, len(ytr)), metric="cosine", weights="distance").fit(ctx.train_emb, ytr)
-        preds["ref_knn5"] = kn.predict_proba(Eq)[:, 1]
+        for k in (3, 5, 10):
+            kn = KNeighborsClassifier(n_neighbors=min(k, len(ytr)), metric="cosine", weights="distance").fit(ctx.train_emb, ytr)
+            preds[f"ref_knn{k}"] = kn.predict_proba(Eq)[:, 1]
     if ctx.graph is not None:
         preds["ref_labelprop"] = np.array([ctx.graph.prior(e) for e in Eq])
     for name, p in preds.items():
@@ -334,12 +335,25 @@ def _set_n_images(cond: Condition, n: int) -> Condition:
                          f"({', '.join(cond.render.seqs)}) of {cond.name}")
     return replace(cond, name=f"{cond.name}_n{n}", render=replace(cond.render, n_slices=n // n_seq))
 
+def _multiimage_render(task: str, tdef, a) -> RenderConfig:
+    """Render config of the *_multiimage conditions (layout 'slices'), honouring --seqs and --n-images,
+    so the reference embeddings see exactly the images the VLM sees."""
+    r = RenderConfig(layout="slices") if task == "brain" else replace(tdef.base_render(), layout="slices")
+    if task == "brain" and getattr(a, "seqs", None):
+        r = replace(r, seqs=tuple(a.seqs.split(",")))
+    if getattr(a, "n_images", None):
+        n = a.n_images
+        if n < len(r.seqs) or n % len(r.seqs):
+            raise SystemExit(f"--n-images {n}: must be a multiple of the {len(r.seqs)} sequence(s) {r.seqs}")
+        r = replace(r, n_slices=n // len(r.seqs))
+    return r
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="medvlm_bench.run")
     sub = ap.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("list", help="list all registered conditions")
     pl.add_argument("--task", default=None, choices=list(TASKS), help="only the conditions that exist for this task")
-    for name in ("index", "run", "refs"):
+    for name in ("index", "run", "refs", "radiomics"):
         p = sub.add_parser(name)
         p.add_argument("--root", required=True,
                        help="dataset folder: brain = UCSF-PDGM-metadata*.xlsx + MRI/; others = data/<task>")
@@ -360,20 +374,24 @@ def main(argv=None):
             p.add_argument("--backend", default="medgemma", choices=["medgemma", "mock"])
             p.add_argument("--model-id", default="google/medgemma-1.5-4b-it")
             p.add_argument("--embedder", default="medsiglip", choices=["handcrafted", "medsiglip", "dinov3"])
-        if name == "run":
-            p.add_argument("--thresholds", default="fixed", choices=["fixed", "fit"],
-                           help="seg-finding thresholds of the KG conditions: a-priori values (fixed) or Youden cut-offs "
-                                "fitted on the training cases of this fold only (fit; brain only)")
+        if name in ("run", "refs"):
             p.add_argument("--n-images", type=int, default=None,
                            help="images per case in the *_multiimage conditions (default: 12 for brain = 4 sequences "
                                 "x 3 slices, 9 for the other tasks). Brain: must be a multiple of the 4 sequences.")
             p.add_argument("--seqs", default=None,
                            help="brain only: comma-separated sequences to show the model, e.g. T1c or T1c,FLAIR "
                                 "(default: T1c,FLAIR,T2,T1). The first one defines the crop.")
+        if name == "run":
+            p.add_argument("--thresholds", default="fixed", choices=["fixed", "fit"],
+                           help="seg-finding thresholds of the KG conditions: a-priori values (fixed) or Youden cut-offs "
+                                "fitted on the training cases of this fold only (fit; brain only)")
             p.add_argument("--kg", default=None,
-               help="knowledge-graph JSON (default: medvlm_bench/data/kg_seed.json)")
+                           help="knowledge-graph JSON (default: medvlm_bench/data/kg_seed.json)")
             p.add_argument("--conditions", nargs="+", required=True, help="names or fnmatch patterns")
             p.add_argument("--seed", type=int, default=None, help="run a single seed of stochastic conditions")
+        if name == "radiomics":
+            p.add_argument("--radiomics-cache", default=None,
+                           help="folder for the per-case radiomics features (default: <root>/radiomics_cache)")
     a = ap.parse_args(argv)
 
     reg = build_registry()
@@ -400,14 +418,25 @@ def main(argv=None):
     print(summarize(df).to_string())
     if a.cmd == "index":
         return
-    scorer = _make_scorer(a)
+
+    if a.cmd == "radiomics":
+        from .radiomics_rf import run_radiomics_rf
+        rcache = Path(a.radiomics_cache) if a.radiomics_cache else Path(a.root) / "radiomics_cache"
+        run_radiomics_rf(df, task, out, rcache, seeds=(0, 1, 2))
+        return
+    
+    scorer = _make_scorer(a) if a.cmd == "run" else None          # refs needs no MedGemma
+    base = tdef.base_render() if task != "brain" else RenderConfig()
+    render = _multiimage_render(task, tdef, a) if a.cmd == "refs" else base
     emb = None
     if a.embedder == "medsiglip":
         from .embed import MedSigLIPEmbedder
-        emb = MedSigLIPEmbedder(tdef.base_render() if task != "brain" else RenderConfig(), cache_dir=cache / "renders")
+        emb = MedSigLIPEmbedder(render, cache_dir=cache / "renders")
     elif a.embedder == "dinov3":
         from .embed import DINOv3Embedder
-        emb = DINOv3Embedder(tdef.base_render() if task != "brain" else RenderConfig(), cache_dir=cache / "renders")
+        emb = DINOv3Embedder(render, cache_dir=cache / "renders")
+    if emb is not None and a.cmd == "refs":                        # e.g. ref_knn5@dinov3_mi12
+        emb.name = f"{emb.name}_mi{len(render.seqs) * render.n_slices}"
     
     ctx = Context(df, scorer, out, emb, task=tdef.prompt, seed=a.split_seed, cache_dir=cache, task_name=task,
                   thresholds=getattr(a, "thresholds", "fixed"), kg_path=getattr(a, "kg", None),)

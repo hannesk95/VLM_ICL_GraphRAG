@@ -20,3 +20,6 @@ protobuf
 # huggingface-cli login  (the MedGemma / MedSigLIP repos are gated; accept the HAI-DEF terms first)
 # pytest   (for tests/)
 reportlab>=5.1.0
+pyradiomics # python -m pip install "git+https://github.com/AIM-Harvard/pyradiomics.git"
+SimpleITK
+joblib
