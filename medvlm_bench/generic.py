@@ -24,7 +24,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
-from .imaging import _font, _quantile_slices
+from .imaging import _font, _quantile_slices, _save_masks
 
 GRID_COLS = 3
 
@@ -97,10 +97,11 @@ def _span(c: float, n: int, size: int) -> tuple[int, int]:
 # --------------------------------------------------------------------------- rendering
 def render_generic(case, cfg, cache_dir=None) -> list[Image.Image]:
     cache = Path(cache_dir) if cache_dir else None
+    mask_dir = cache / "masks" if cache else None  # masks in a subfolder (never mixed with the model inputs)
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
         hit = sorted(cache.glob(f"{case.pid}_{cfg.key()}_*.png"))
-        if hit:
+        if hit and (mask_dir / f"{case.pid}_{cfg.key()}_00_mask.png").exists():
             return [Image.open(p).convert("RGB") for p in hit]
 
     seq0 = cfg.seqs[0]
@@ -144,7 +145,7 @@ def render_generic(case, cfg, cache_dir=None) -> list[Image.Image]:
         rows, cols = n_seq, n_sl
     tile = cfg.tile or (894 // max(rows, cols) if cfg.layout == "montage" else 448)
     font = _font(max(10, tile // 14))
-    tiles = []
+    tiles, mtiles = [], []
     for s in cfg.seqs:
         vol = ref if s == seq0 else load_ras(case.path(s))[0]
         lo, hi = cfg.window if cfg.window else _pct_limits(case.path(s))
@@ -158,6 +159,9 @@ def render_generic(case, cfg, cache_dir=None) -> list[Image.Image]:
             if cfg.labels and (n_seq > 1 or n_sl > 1):
                 ImageDraw.Draw(im).text((4, 2), s if n_seq > 1 else str(k + 1), fill=(255, 255, 0), font=font)
             tiles.append(im)
+            ms = _crop2d(np.take(tumor, z, axis=ax).astype(np.float32), a0, a1, b0, b1, 0.0)
+            mu8 = np.ascontiguousarray((ms > 0.5).T[::-1, ::-1]).astype(np.uint8) * 255
+            mtiles.append(Image.fromarray(mu8, mode="L").resize((tile, tile), Image.NEAREST))
 
     if cfg.layout == "slices":
         imgs = tiles
@@ -170,6 +174,7 @@ def render_generic(case, cfg, cache_dir=None) -> list[Image.Image]:
     if cache:
         for j, im in enumerate(imgs):
             im.save(cache / f"{case.pid}_{cfg.key()}_{j:02d}.png")
+        _save_masks(mtiles, cfg.layout, cols, tile, imgs[0].size, mask_dir, f"{case.pid}_{cfg.key()}")
     return imgs
 
 

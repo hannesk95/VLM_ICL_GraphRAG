@@ -124,10 +124,13 @@ def render_case(case, cfg: RenderConfig, cache_dir: str | Path | None = None) ->
         from .generic import render_generic
         return render_generic(case, cfg, cache_dir)
     cache = Path(cache_dir) if cache_dir else None
+    # segmentation masks of the rendered slices go to a SUBFOLDER: the cache lookup below treats every
+    # "{pid}_{key}_*.png" in `cache` as model input, so masks must never sit next to the images
+    mask_dir = cache / "masks" if cache else None
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
         hit = sorted(cache.glob(f"{case.pid}_{cfg.key()}_*.png"))
-        if hit:
+        if hit and (mask_dir / f"{case.pid}_{cfg.key()}_00_mask.png").exists():
             return [Image.open(p).convert("RGB") for p in hit]
 
     vols = {s: load_vol(case.path(s))[0] for s in cfg.seqs}
@@ -135,9 +138,10 @@ def render_case(case, cfg: RenderConfig, cache_dir: str | Path | None = None) ->
     X, Y, Z = ref.shape
 
     seg_path = case.path("seg") or case.path("seg_merged")
-    tumor = None
+    tumor = seg_lab = None
     if seg_path:
-        tumor = load_seg(seg_path)[0] > 0
+        seg_lab = load_seg(seg_path)[0]  # BraTS labels 0 / 1 / 2 / 4
+        tumor = seg_lab > 0
     if cfg.slice_mode == "tumor":
         if tumor is None or tumor.sum() == 0:
             raise ValueError(f"{case.pid}: slice_mode='tumor' needs a non-empty segmentation")
@@ -160,7 +164,7 @@ def render_case(case, cfg: RenderConfig, cache_dir: str | Path | None = None) ->
     n_rows, n_cols = len(cfg.seqs), len(zs)
     tile = cfg.tile or (894 // max(n_rows, n_cols) if cfg.layout == "montage" else 448)
     font = _font(max(10, tile // 14))
-    tiles = []
+    tiles, mtiles = [], []
     for s in cfg.seqs:
         lo, hi = _norm_limits(case.path(s))
         for z in zs:
@@ -171,6 +175,9 @@ def render_case(case, cfg: RenderConfig, cache_dir: str | Path | None = None) ->
             if cfg.labels:
                 ImageDraw.Draw(im).text((4, 2), s, fill=(255, 255, 0), font=font)
             tiles.append(im)
+            if seg_lab is not None:  # same crop / orientation / size as the image, labels kept (nearest)
+                ml = np.ascontiguousarray(seg_lab[x0:x1, y0:y1, z].T[::-1, ::-1]).astype(np.uint8)
+                mtiles.append(Image.fromarray(ml, mode="L").resize((tile, tile), Image.NEAREST))
 
     if cfg.layout == "slices":
         imgs = tiles
@@ -184,7 +191,23 @@ def render_case(case, cfg: RenderConfig, cache_dir: str | Path | None = None) ->
     if cache:
         for j, im in enumerate(imgs):
             im.save(cache / f"{case.pid}_{cfg.key()}_{j:02d}.png")
+        if mtiles:
+            _save_masks(mtiles, cfg.layout, n_cols, tile, imgs[0].size, mask_dir, f"{case.pid}_{cfg.key()}")
     return imgs
+
+
+def _save_masks(mtiles, layout: str, n_cols: int, tile: int, size, mask_dir: Path, stem: str) -> None:
+    """Write one mask PNG per model image (<stem>_<j>_mask.png), pixel-aligned with <stem>_<j>.png."""
+    if layout == "slices":
+        mimgs = mtiles
+    else:  # montage: same tile positions as the image montage
+        canvas = Image.new("L", size)
+        for i, im in enumerate(mtiles):
+            canvas.paste(im, ((i % n_cols) * tile, (i // n_cols) * tile))
+        mimgs = [canvas]
+    mask_dir.mkdir(parents=True, exist_ok=True)
+    for j, im in enumerate(mimgs):
+        im.save(mask_dir / f"{stem}_{j:02d}_mask.png")
 
 
 # --------------------------------------------------------------------------- features
@@ -365,4 +388,4 @@ def features_to_text(f: dict) -> str:
         ("peritumoral oedema", fmt("edema_ml", "mL")),
     ]
     s = "; ".join(f"{n} {v}" for n, v in parts if v)
-    return f"Quantitative tumour findings (from segmentation): {s}." if s else ""
+    return f"Quantitative tumour findings (from segmentation): {s}." if s else ""
