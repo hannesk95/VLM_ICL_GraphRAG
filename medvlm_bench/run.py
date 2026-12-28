@@ -132,6 +132,12 @@ def build_registry() -> dict[str, Condition]:
             add(Condition(f"combo_graph_{src}_icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced",
                             per_class=True, rag="graph", findings_source=src, render=RenderConfig(layout="slices")))
 
+    for k in (3, 5, 10):
+        add(Condition(f"icl_balanced_pc{k}_multiimage_orderrandom", k=k, selector="balanced", per_class=True,
+                      order="random", seeds=(0, 1, 2), render=RenderConfig(layout="slices")))
+        add(Condition(f"icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced", per_class=True,
+                      render=RenderConfig(layout="slices")))
+
     return R
 
 
