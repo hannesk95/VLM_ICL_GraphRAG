@@ -93,25 +93,25 @@ class KnowledgeGraph:
     def serialize(self, present: list[str], absent: list[str] | None = None, hops: int = 2,
                   include_ranking: bool = True) -> str:
         lines = []
-        lines.append("Imaging findings present: " + ("; ".join(self.label(f) for f in present) or "none of the listed findings") + ".")
+        lines.append("\nImaging findings present: " + ("; ".join(self.label(f) for f in present) or "none of the listed findings") + ".")
         if absent:
-            lines.append("Imaging findings not observed: " + "; ".join(self.label(f) for f in absent) + ".")
+            lines.append("\nImaging findings not observed: " + "; ".join(self.label(f) for f in absent) + ".")
         edges = self.subgraph_edges(present, hops) if present else []
         # always give the grade rules of the diagnoses that are in the sub-graph
         if edges:
-            lines.append("Relevant knowledge-graph evidence:")
+            lines.append("\nRelevant knowledge-graph evidence:")
             for e in edges:
                 lines.append("- " + self.edge_sentence(e))
-        if include_ranking and present:
-            ranked = self.rank_candidates(present)
-            if ranked:
-                lines.append("Candidate diagnoses ranked by net supporting evidence: " + "; ".join(
-                    f"{self.label(n)} ({s:+d})" for n, s in ranked) + ".")
-        dx_in_graph = {e["dst"] for e in edges if self.nodes[e["dst"]]["type"] == "diagnosis"}
-        for n in dx_in_graph:
-            if self.nodes[n].get("description"):
-                lines.append(f"Note on {self.label(n)}: {self.nodes[n]['description']}")
-        lines.append("This is general background knowledge, not specific to this patient; imaging findings are not definitive.")
+        # if include_ranking and present:
+        #     ranked = self.rank_candidates(present)
+        #     if ranked:
+        #         lines.append("Candidate diagnoses ranked by net supporting evidence: " + "; ".join(
+        #             f"{self.label(n)} ({s:+d})" for n, s in ranked) + ".")
+        # dx_in_graph = {e["dst"] for e in edges if self.nodes[e["dst"]]["type"] == "diagnosis"}
+        # for n in dx_in_graph:
+        #     if self.nodes[n].get("description"):
+        #         lines.append(f"Note on {self.label(n)}: {self.nodes[n]['description']}")
+        # lines.append("This is general background knowledge, not specific to this patient; imaging findings are not definitive.")
         return "\n".join(lines)
 
     # ---- comparators

@@ -68,77 +68,37 @@ def build_registry() -> dict[str, Condition]:
     def add(c: Condition):
         R[c.name] = c
 
-    for v in (0, 1, 2):
-        add(Condition(f"zs_v{v}", variant=v))
-    add(Condition("zs_single", render=RenderConfig(seqs=("T1c",), n_slices=1)))
+    # Zero-shot baseline
     add(Condition("zs_multiimage", render=RenderConfig(layout="slices")))
-    add(Condition("zs_uniform", render=RenderConfig(slice_mode="uniform")))
-    add(Condition("zs_t1c_only", render=RenderConfig(seqs=("T1c",), n_slices=3)))
     
-    for sel in STRATEGIES:
-        for k in (1, 2, 3, 4, 5, 8, 10):
-            add(Condition(f"icl_{sel}_k{k}", k=k, selector=sel,
-                          seeds=(0, 1, 2) if sel in ("random", "balanced") else (0,)))
-            add(Condition(f"icl_{sel}_k{k}_multiimage", k=k, selector=sel,
-                          seeds=(0, 1, 2) if sel in ("random", "balanced") else (0,), render=RenderConfig(layout="slices")))
-    add(Condition("icl_knn_k4_findings", k=4, selector="knn", shot_format="findings"))
-    
-    for k in (2, 4, 8):
-        add(Condition(f"icl_knn_k{k}_single", k=k, selector="knn", single_turn=True))
-    add(Condition("icl_random_k4_single", k=4, selector="random", single_turn=True, seeds=(0, 1, 2)))
-    add(Condition("icl_knn_k4_randlabels", k=4, selector="knn", shuffle_labels=True, seeds=(0, 1, 2)))
-    add(Condition("icl_knn_k4_orderrandom", k=4, selector="knn", order="random", seeds=(0, 1, 2)))
-    
-    for rag in ("graph", "vector", "random_graph", "full"):
-        for src in ("seg", "vlm"):
-            add(Condition(f"rag_{rag}_{src}", rag=rag, findings_source=src))
-    add(Condition("rag_graph_both", rag="graph", findings_source="both"))
-    # add(Condition("combo_graph_seg_icl_graph_k4", k=4, selector="graph", rag="graph", findings_source="seg"))
-    # add(Condition("combo_graph_vlm_icl_graph_k4", k=4, selector="graph", rag="graph", findings_source="vlm"))
+    # ICL
+    for k in (3, 5, 10):
+        add(Condition(f"icl_balanced_pc{k}_multiimage_ordered", k=k, selector="balanced", per_class=True,
+                      order="similar_last", seeds=(0, 1, 2), render=RenderConfig(layout="slices")))        
+        add(Condition(f"icl_balanced_pc{k}_multiimage_orderrandom", k=k, selector="balanced", per_class=True,
+                      order="random", seeds=(0, 1, 2), render=RenderConfig(layout="slices")))                
+        add(Condition(f"icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced", per_class=True,
+                      order="similar_last", render=RenderConfig(layout="slices")))        
+        add(Condition(f"icl_knn_balanced_pc{k}_multiimage_orderrandom", k=k, selector="knn_balanced", per_class=True,
+                      order="random", render=RenderConfig(layout="slices")))
 
-    for k in (1, 2, 4, 8):
-        add(Condition(f"combo_graph_seg_icl_graph_k{k}", k=k, selector="graph",
-                    rag="graph", findings_source="seg"))
-        add(Condition(f"combo_graph_vlm_icl_graph_k{k}", k=k, selector="graph",
-                    rag="graph", findings_source="vlm"))
+    # GraphRAG - text-only
+    add(Condition("rag_graph_seg_textonly", rag="graph", findings_source="seg", images=False))
+    add(Condition("rag_full_graph_seg_textonly", rag="full", findings_source="seg", images=False))
+    add(Condition("rag_random_graph_seg_textonly", rag="random_graph", findings_source="seg", images=False))
+    add(Condition("rag_vector_seg_textonly", rag="vector", findings_source="seg", images=False))
+    add(Condition("rag_graph_vlm_textonly", rag="graph", findings_source="vlm", images=False, render=RenderConfig(layout="slices")))
 
-    for k in (1, 2, 3, 4, 5, 8, 10):
-        add(Condition(f"combo_graph_seg_icl_knn_k{k}_multiimage", k=k, selector="knn_balanced",
-                    rag="graph", findings_source="seg",
-                    render=RenderConfig(layout="slices")))
-
+    # GraphRAG - image + text
     add(Condition("rag_graph_seg_multiimage", rag="graph", findings_source="seg", render=RenderConfig(layout="slices")))
     add(Condition("rag_random_graph_seg_multiimage", rag="random_graph", findings_source="seg", render=RenderConfig(layout="slices")))
-    add(Condition("rag_full_seg_multiimage", rag="full", findings_source="seg", render=RenderConfig(layout="slices")))
-    add(Condition("rag_graph_vlm_multiimage", rag="graph", findings_source="vlm", render=RenderConfig(layout="slices")))
-    
-    add(Condition("rag_vector_seg_multiimage", rag="vector", findings_source="seg", render=RenderConfig(layout="slices")))
+    add(Condition("rag_full_graph_seg_multiimage", rag="full", findings_source="seg", render=RenderConfig(layout="slices")))
 
-    for k in (3, 5, 10):
-        add(Condition(f"icl_balanced_k{k}_multiimage_orderrandom", k=k, selector="balanced", order="random",
-                      seeds=(0, 1, 2), render=RenderConfig(layout="slices")))
-
-    for k in (3, 5, 10):
-        for sel in ("balanced", "knn_balanced"):
-            add(Condition(f"icl_{sel}_pc{k}_multiimage", k=k, selector=sel, per_class=True,
-                          seeds=(0, 1, 2) if sel == "balanced" else (0,), render=RenderConfig(layout="slices")))
-
-    add(Condition("rag_graph_seg_textonly", rag="graph", findings_source="seg", images=False))
-    add(Condition("rag_graph_vlm_textonly", rag="graph", findings_source="vlm", images=False,
-                  render=RenderConfig(layout="slices")))
-
+    # ICL + GraphRAG
     for k in (3, 5, 10):
         for src in ("seg", "vlm"):
             add(Condition(f"combo_graph_{src}_icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced",
                             per_class=True, rag="graph", findings_source=src, render=RenderConfig(layout="slices")))
-
-    for k in (3, 5, 10):
-        add(Condition(f"icl_balanced_pc{k}_multiimage_orderrandom", k=k, selector="balanced", per_class=True,
-                      order="random", seeds=(0, 1, 2), render=RenderConfig(layout="slices")))
-        add(Condition(f"icl_balanced_pc{k}_multiimage_ordered", k=k, selector="balanced", per_class=True,
-                      order="similar_last", seeds=(0, 1, 2), render=RenderConfig(layout="slices")))
-        add(Condition(f"icl_knn_balanced_pc{k}_multiimage", k=k, selector="knn_balanced", per_class=True,
-                      render=RenderConfig(layout="slices")))
 
     return R
 

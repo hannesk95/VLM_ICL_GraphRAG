@@ -32,7 +32,7 @@ PROMPT_VARIANTS = (0, 1, 2)
 
 def system_prompt(task: TaskSpec, layout_text: str, variant: int = 0, text_only: bool = False) -> str:
     if text_only:
-        return (f"You are an expert {task.expert}. The case is {task.subject}; the images are not shown. "
+        return (f"You are an expert {task.expert}. The case is {task.subject}. The images are not shown. "
                 f"You are given imaging findings extracted from the scans and related background knowledge. "
                 f"Predict {task.target} from this information. Reply with a single letter.")
     if variant == 0:
