@@ -229,17 +229,25 @@ def predict_case(cond: Condition, case: Case, seed: int, ctx: Context, selector:
     q_ftxt = ctx.features_text(case) if cond.shot_format == "findings" else ""
     evidence = ctx.evidence(cond, case)
 
-    ps, mass, nimg = [], [], 0
+    ps, mass, nimg, responses = [], [], 0, []
     for swap in ((False, True) if cond.counterbalance else (False,)):
         msgs = build_messages(ctx.task, layout, q_imgs, shots, evidence, q_ftxt, cond.variant, swap,
                               cond.single_turn, text_only=not cond.images)
         messages_to_pdf(msgs, os.path.join(prompt_dir, f"{cond.name}_prompt_{case.pid}.pdf"), title=f"{cond.name} | {case.pid} (true label y={case.y})")
-        lp = ctx.scorer.option_logprobs(msgs, ("A", "B"))
+        lp, top = ctx.scorer.option_logprobs(msgs, ("A", "B"), top_n=5)
         e = np.exp(lp - lp.max())
         pA = float(e[0] / e.sum())
         ps.append(1 - pA if swap else pA)
         mass.append(float(np.exp(lp).sum()))
         nimg = n_images(msgs)
+        a_txt, b_txt = (ctx.task.neg_text, ctx.task.pos_text) if swap else (ctx.task.pos_text, ctx.task.neg_text)
+        responses.append(dict(order=int(swap), A=a_txt, B=b_txt, logprob_A=float(lp[0]), logprob_B=float(lp[1]),
+                              p_A=pA, answer="A" if pA >= 0.5 else "B", p_pos=ps[-1], option_mass=mass[-1],
+                              top_tokens=[dict(token=t, logprob=x, p=float(np.exp(x))) for t, x in top]))
+    # model response of every scored prompt (both option orders), saved next to the prompt PDFs
+    with open(os.path.join(prompt_dir, f"{cond.name}_response_{case.pid}_s{seed}.json"), "w") as fh:
+        json.dump(dict(condition=cond.name, pid=case.pid, y=case.y, seed=seed, p_pos=float(np.mean(ps)),
+                       responses=responses), fh, indent=1)
     return dict(
         p_pos=float(np.mean(ps)), p_pos_o0=ps[0], p_pos_o1=ps[1] if len(ps) > 1 else np.nan,
         option_mass=float(np.mean(mass)), n_images=nimg, n_shots=len(shots),
@@ -460,4 +468,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    main()

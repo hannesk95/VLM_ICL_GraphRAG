@@ -34,10 +34,10 @@ class MockScorer:
                 h.update(part["text"].encode())
         return int(h.hexdigest()[:8], 16) / 0xFFFFFFFF
 
-    def option_logprobs(self, messages, options=("A", "B")) -> np.ndarray:
+    def option_logprobs(self, messages, options=("A", "B"), top_n: int = 0):
         u = self._h(messages)
-        l = np.log(np.array([u, 1 - u]) * 0.97 + 1e-6)
-        return l[: len(options)]
+        l = np.log(np.array([u, 1 - u]) * 0.97 + 1e-6)[: len(options)]
+        return (l, [(o, float(x)) for o, x in zip(options, l)][:top_n]) if top_n else l
 
     def generate(self, messages, max_new_tokens: int = 16) -> str:
         return "A" if self._h(messages) > 0.5 else "B"
@@ -86,13 +86,21 @@ class MedGemmaScorer:
             self._opt_ids[options] = ids
         return self._opt_ids[options]
 
-    def option_logprobs(self, messages, options=("A", "B")) -> np.ndarray:
-        """Full-vocabulary log-probabilities of the option tokens at the first answer position."""
+    def option_logprobs(self, messages, options=("A", "B"), top_n: int = 0):
+        """Full-vocabulary log-probabilities of the option tokens at the first answer position.
+
+        top_n > 0: additionally return the top_n most likely next tokens [(token, logprob), ...] of the SAME
+        forward pass (no extra compute) - i.e. what the model would actually have answered."""
         inputs = self._prep(messages)
         with self.torch.inference_mode():
             logits = self.model(**inputs, logits_to_keep=1).logits[0, -1].float()
         lp = self.torch.log_softmax(logits, dim=-1)
-        return lp[self._option_ids(tuple(options))].cpu().numpy()
+        opt = lp[self._option_ids(tuple(options))].cpu().numpy()
+        if not top_n:
+            return opt
+        v, i = lp.topk(top_n)
+        top = [(self.processor.tokenizer.decode([int(t)]), float(x)) for t, x in zip(i.cpu(), v.cpu())]
+        return opt, top
 
     def generate(self, messages, max_new_tokens: int = 256) -> str:
         inputs = self._prep(messages)
