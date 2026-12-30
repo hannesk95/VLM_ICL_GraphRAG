@@ -87,7 +87,7 @@ class DINOv3Embedder:
     """Mean-pooled DINOv3 CLS embedding over the case's rendered images (L2-normalised)."""
     name = "dinov3"
 
-    def __init__(self, render_cfg, model_id="facebook/dinov3-vitb16-pretrain-lvd1689m", cache_dir=None, device=None):
+    def __init__(self, render_cfg, model_id="facebook/dinov3-vits16-pretrain-lvd1689m", cache_dir=None, device=None):
         import torch
         from transformers import AutoImageProcessor, AutoModel
         self.torch, self.cfg, self.cache_dir = torch, render_cfg, cache_dir
